@@ -231,4 +231,23 @@ router.get("/trades/dashboard", async (_req, res): Promise<void> => {
   );
 });
 
+router.get("/trades/raw", async (_req, res): Promise<void> => {
+  const trades = await db
+    .select({
+      id: mt5TradesTable.id,
+      magicNumber: mt5TradesTable.magicNumber,
+      symbol: mt5TradesTable.symbol,
+      closeTime: mt5TradesTable.closeTime,
+      grossProfit: mt5TradesTable.grossProfit,
+      commission: mt5TradesTable.commission,
+      swap: mt5TradesTable.swap,
+      netProfit: mt5TradesTable.netProfit,
+      comment: mt5TradesTable.comment,
+    })
+    .from(mt5TradesTable)
+    .orderBy(asc(mt5TradesTable.closeTime), asc(mt5TradesTable.id));
+
+  res.json({ trades });
+});
+
 export default router;
