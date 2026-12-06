@@ -16,6 +16,7 @@ export type PeriodFilter = '7D' | '30D' | '90D' | 'YTD' | 'ALL';
 export type GroupByMode = 'magic' | 'name';
 
 export type StrategyBenchmark = {
+  customName?: string;
   backtestMaxDD?: number;
   tripwireMultiplier?: number;
   expectedAvgTrade?: number;
@@ -76,6 +77,28 @@ export function cleanStrategyName(comment: string | null | undefined): string | 
   return s;
 }
 
+export function parseCloseTimeMs(value: string | number): number {
+  if (typeof value === 'number') {
+    return value < 1e12 ? value * 1000 : value;
+  }
+  const asNum = Number(value);
+  if (Number.isFinite(asNum) && value.trim() !== '') {
+    return asNum < 1e12 ? asNum * 1000 : asNum;
+  }
+  const ms = new Date(value).getTime();
+  if (Number.isNaN(ms)) return 0;
+  // Detect Unix seconds mistakenly coerced as milliseconds (year 1970)
+  if (ms > 0 && ms < 31536000000) {
+    return ms * 1000;
+  }
+  return ms;
+}
+
+export function normalizeCloseTimeIso(value: string | number): string {
+  const ms = parseCloseTimeMs(value);
+  return ms > 0 ? new Date(ms).toISOString() : String(value);
+}
+
 export function filterTradesByPeriod(trades: RawTrade[], period: PeriodFilter): RawTrade[] {
   if (period === 'ALL') return trades;
   const now = new Date();
@@ -86,7 +109,7 @@ export function filterTradesByPeriod(trades: RawTrade[], period: PeriodFilter): 
     const days = period === '7D' ? 7 : period === '30D' ? 30 : 90;
     cutoff = now.getTime() - days * 24 * 60 * 60 * 1000;
   }
-  return trades.filter((t) => new Date(t.closeTime).getTime() >= cutoff);
+  return trades.filter((t) => parseCloseTimeMs(t.closeTime) >= cutoff);
 }
 
 function calcMetrics(trades: RawTrade[]) {
@@ -121,7 +144,7 @@ function calcMetrics(trades: RawTrade[]) {
     cum += t.netProfit;
     if (cum > peak) peak = cum;
     if (peak - cum > maxDrawdown) maxDrawdown = peak - cum;
-    equity.push({ closeTime: t.closeTime, netProfit: t.netProfit, cumulativeProfit: cum });
+    equity.push({ closeTime: normalizeCloseTimeIso(t.closeTime), netProfit: t.netProfit, cumulativeProfit: cum });
   }
 
   const tradeCount = trades.length;
@@ -153,7 +176,7 @@ function calcMetrics(trades: RawTrade[]) {
 
 export function computeAnalytics(trades: RawTrade[], groupBy: GroupByMode): PortfolioAnalytics {
   const sorted = [...trades].sort(
-    (a, b) => new Date(a.closeTime).getTime() - new Date(b.closeTime).getTime() || a.id - b.id,
+    (a, b) => parseCloseTimeMs(a.closeTime) - parseCloseTimeMs(b.closeTime) || a.id - b.id,
   );
 
   // Group by symbol
