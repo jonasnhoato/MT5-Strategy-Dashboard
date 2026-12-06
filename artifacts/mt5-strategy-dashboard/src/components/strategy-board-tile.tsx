@@ -169,11 +169,13 @@ export function StrategyBoardTile({
 }) {
   const [expanded, setExpanded] = useState(false);
   const [editingBench, setEditingBench] = useState(false);
+  const [nameInput, setNameInput] = useState(benchmark?.customName ?? strategy.displayName ?? '');
   const [ddInput, setDdInput] = useState(benchmark?.backtestMaxDD?.toString() ?? '');
   const [multInput, setMultInput] = useState((benchmark?.tripwireMultiplier ?? 1.5).toString());
   const [avgInput, setAvgInput] = useState(benchmark?.expectedAvgTrade?.toString() ?? '');
   const [wrInput, setWrInput] = useState(benchmark?.expectedWinRate?.toString() ?? '');
 
+  const effectiveName = benchmark?.customName?.trim() || strategy.displayName;
   const positive = strategy.netProfit >= 0;
   const isWarmup = strategy.tradeCount < WARMUP_TRADES;
   const detailsId = `board-detail-${strategy.unitKey}`;
@@ -223,6 +225,7 @@ export function StrategyBoardTile({
       return v.trim() !== '' && Number.isFinite(n) ? n : undefined;
     };
     onSaveBenchmark({
+      customName: nameInput.trim() || undefined,
       backtestMaxDD: parseOpt(ddInput),
       tripwireMultiplier: parseOpt(multInput) ?? 1.5,
       expectedAvgTrade: parseOpt(avgInput),
@@ -277,10 +280,10 @@ export function StrategyBoardTile({
               </span>
             )}
           </div>
-          <h3 className="truncate" title={strategy.displayName ?? `Magic ${strategy.magicNumber}`}>
-            {strategy.displayName ? (
+          <h3 className="truncate" title={effectiveName ?? `Magic ${strategy.magicNumber}`}>
+            {effectiveName ? (
               <>
-                <b>{strategy.displayName}</b>
+                <b>{effectiveName}</b>
               </>
             ) : (
               <>
@@ -289,7 +292,7 @@ export function StrategyBoardTile({
             )}
           </h3>
           <div className="sb-symbols flex-wrap items-center gap-1.5" aria-label={`Traded symbols for ${strategy.magicNumber}`}>
-            {strategy.displayName && (
+            {effectiveName && (
               <span className="mono opacity-75">
                 Magic {strategy.magicNumbers.join(', ')}
               </span>
@@ -305,6 +308,7 @@ export function StrategyBoardTile({
           <button
             type="button"
             onClick={() => {
+              setNameInput(benchmark?.customName ?? strategy.displayName ?? '');
               setDdInput(benchmark?.backtestMaxDD?.toString() ?? '');
               setMultInput((benchmark?.tripwireMultiplier ?? 1.5).toString());
               setAvgInput(benchmark?.expectedAvgTrade?.toString() ?? '');
@@ -361,6 +365,16 @@ export function StrategyBoardTile({
             </button>
           </div>
           <div className="grid grid-cols-2 gap-2">
+            <label className="col-span-2 flex flex-col gap-1 text-[10px] text-muted-foreground">
+              Nome da Estratégia (opcional)
+              <input
+                type="text"
+                value={nameInput}
+                onChange={(e) => setNameInput(e.target.value)}
+                placeholder="ex: Strategy 6.28.84"
+                className="rounded border border-border bg-card px-2 py-1 text-xs text-foreground"
+              />
+            </label>
             <label className="flex flex-col gap-1 text-[10px] text-muted-foreground">
               Max DD Backtest ($)
               <input
@@ -421,7 +435,7 @@ export function StrategyBoardTile({
       <div className="sb-main-signal">
         <div className="sb-net-copy">
           <span className="sb-overline">REALIZED NET</span>
-          <strong className={isWarmup ? 'text-foreground/85' : positive ? 'is-positive' : 'is-negative'}>
+          <strong className={positive ? 'is-positive' : 'is-negative'}>
             {money(strategy.netProfit)}
           </strong>
           <span className="sb-net-caption">profit + commission + swap</span>
