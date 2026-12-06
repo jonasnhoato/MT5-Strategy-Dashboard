@@ -184,10 +184,14 @@ function EquityChart({ strategy }: { strategy: StrategyPerformance }) {
   const points = useMemo(() => [...strategy.equity].sort(
     (a, b) => new Date(a.closeTime).getTime() - new Date(b.closeTime).getTime(),
   ), [strategy.equity]);
-  const stroke = strategy.netProfit >= 0 ? '#63d6a9' : '#f08a81';
   const grid = 'rgba(175,192,205,.11)';
   const ticks = '#8897a4';
   const id = `fill-${strategy.magicNumber}`.replaceAll('-', 'n');
+  const strokeId = `stroke-${strategy.magicNumber}`.replaceAll('-', 'n');
+  const values = points.map((p) => p.cumulativeProfit);
+  const maxVal = values.length ? Math.max(...values) : 0;
+  const minVal = values.length ? Math.min(...values) : 0;
+  const zeroOffset = maxVal <= 0 ? 0 : minVal >= 0 ? 1 : maxVal / (maxVal - minVal);
   return <div className="relative h-[228px] w-full sm:h-[260px]" role="img" aria-label={`Magic number ${strategy.magicNumber} cumulative net profit equity chart`}>
     {!points.length ? (
       <div className="flex h-full items-center justify-center rounded-lg border border-dashed border-border/80 text-sm text-muted-foreground">No closed-trade equity points for this strategy.</div>
@@ -195,33 +199,43 @@ function EquityChart({ strategy }: { strategy: StrategyPerformance }) {
       <ResponsiveContainer width="100%" height="100%" debounce={0}>
         <AreaChart data={points} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
           <defs>
+            <linearGradient id={strokeId} x1="0" y1="0" x2="0" y2="1">
+              <stop offset={zeroOffset} stopColor="#63d6a9" stopOpacity={1} />
+              <stop offset={zeroOffset} stopColor="#f08a81" stopOpacity={1} />
+            </linearGradient>
             <linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={stroke} stopOpacity={0.27} />
-              <stop offset="100%" stopColor={stroke} stopOpacity={0.015} />
+              <stop offset="0%" stopColor="#63d6a9" stopOpacity={0.27} />
+              <stop offset={zeroOffset} stopColor="#63d6a9" stopOpacity={0.04} />
+              <stop offset={zeroOffset} stopColor="#f08a81" stopOpacity={0.04} />
+              <stop offset="100%" stopColor="#f08a81" stopOpacity={0.25} />
             </linearGradient>
           </defs>
           <CartesianGrid stroke={grid} strokeDasharray="3 5" vertical={false} />
           <XAxis dataKey="closeTime" tickFormatter={dateLabel} tick={{ fill: ticks, fontSize: 10 }} axisLine={false} tickLine={false} minTickGap={34} />
           <YAxis tickFormatter={compactMoney} tick={{ fill: ticks, fontSize: 10 }} axisLine={false} tickLine={false} width={64} />
-          <ReferenceLine y={0} stroke={grid} strokeDasharray="4 4" />
+          <ReferenceLine y={0} stroke="rgba(175,192,205,.35)" strokeDasharray="4 4" />
           <Tooltip
-            cursor={{ stroke: stroke, strokeDasharray: '3 4', strokeOpacity: .5 }}
+            cursor={{ stroke: '#8897a4', strokeDasharray: '3 4', strokeOpacity: .5 }}
             contentStyle={{ background: '#151d24', border: '1px solid #2b3943', borderRadius: 12, color: '#e3e9eb', fontSize: 12 }}
             labelFormatter={(label) => new Date(String(label)).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' })}
             formatter={(value, name) => [money(Number(value)), name === 'cumulativeProfit' ? 'Cumulative net profit' : 'Trade net profit']}
           />
-          <Area type="monotone" dataKey="cumulativeProfit" name="Cumulative net profit" stroke={stroke} strokeWidth={2} fill={`url(#${id})`} activeDot={{ r: 4, fill: stroke, stroke: '#151d24', strokeWidth: 2 }} isAnimationActive={false} />
+          <Area type="monotone" dataKey="cumulativeProfit" name="Cumulative net profit" stroke={`url(#${strokeId})`} strokeWidth={2.2} fill={`url(#${id})`} activeDot={{ r: 4, stroke: '#151d24', strokeWidth: 2 }} isAnimationActive={false} />
         </AreaChart>
       </ResponsiveContainer>
     )}
   </div>;
 }
 
-function PortfolioEquityChart({ points, netProfit }: { points: Array<{ closeTime: string; netProfit: number; cumulativeProfit: number }>; netProfit: number }) {
-  const stroke = netProfit >= 0 ? '#63d6a9' : '#f08a81';
+function PortfolioEquityChart({ points }: { points: Array<{ closeTime: string; netProfit: number; cumulativeProfit: number }>; netProfit: number }) {
   const grid = 'rgba(175,192,205,.11)';
   const ticks = '#8897a4';
   if (!points.length) return null;
+  const values = points.map((p) => p.cumulativeProfit);
+  const maxVal = Math.max(...values);
+  const minVal = Math.min(...values);
+  const zeroOffset =
+    maxVal <= 0 ? 0 : minVal >= 0 ? 1 : maxVal / (maxVal - minVal);
   return (
     <div className="mt-4 rounded-xl border border-border/70 bg-card/50 p-4">
       <div className="mb-2 flex items-center justify-between text-[11px]">
@@ -232,22 +246,28 @@ function PortfolioEquityChart({ points, netProfit }: { points: Array<{ closeTime
         <ResponsiveContainer width="100%" height="100%" debounce={0}>
           <AreaChart data={points} margin={{ top: 6, right: 8, left: 0, bottom: 0 }}>
             <defs>
+              <linearGradient id="portfolio-equity-stroke" x1="0" y1="0" x2="0" y2="1">
+                <stop offset={zeroOffset} stopColor="#63d6a9" stopOpacity={1} />
+                <stop offset={zeroOffset} stopColor="#f08a81" stopOpacity={1} />
+              </linearGradient>
               <linearGradient id="portfolio-equity-fill" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={stroke} stopOpacity={0.25} />
-                <stop offset="100%" stopColor={stroke} stopOpacity={0.01} />
+                <stop offset="0%" stopColor="#63d6a9" stopOpacity={0.28} />
+                <stop offset={zeroOffset} stopColor="#63d6a9" stopOpacity={0.04} />
+                <stop offset={zeroOffset} stopColor="#f08a81" stopOpacity={0.04} />
+                <stop offset="100%" stopColor="#f08a81" stopOpacity={0.25} />
               </linearGradient>
             </defs>
             <CartesianGrid stroke={grid} strokeDasharray="3 5" vertical={false} />
             <XAxis dataKey="closeTime" tickFormatter={dateLabel} tick={{ fill: ticks, fontSize: 10 }} axisLine={false} tickLine={false} minTickGap={34} />
             <YAxis tickFormatter={compactMoney} tick={{ fill: ticks, fontSize: 10 }} axisLine={false} tickLine={false} width={64} />
-            <ReferenceLine y={0} stroke={grid} strokeDasharray="4 4" />
+            <ReferenceLine y={0} stroke="rgba(175,192,205,.35)" strokeDasharray="4 4" />
             <Tooltip
-              cursor={{ stroke, strokeDasharray: '3 4', strokeOpacity: 0.5 }}
+              cursor={{ stroke: '#8897a4', strokeDasharray: '3 4', strokeOpacity: 0.5 }}
               contentStyle={{ background: '#151d24', border: '1px solid #2b3943', borderRadius: 12, color: '#e3e9eb', fontSize: 12 }}
               labelFormatter={(label) => new Date(String(label)).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' })}
               formatter={(value, name) => [money(Number(value)), name === 'cumulativeProfit' ? 'Portfolio equity' : 'Trade net']}
             />
-            <Area type="monotone" dataKey="cumulativeProfit" name="Portfolio equity" stroke={stroke} strokeWidth={2} fill="url(#portfolio-equity-fill)" activeDot={{ r: 4, fill: stroke, stroke: '#151d24', strokeWidth: 2 }} isAnimationActive={false} />
+            <Area type="monotone" dataKey="cumulativeProfit" name="Portfolio equity" stroke="url(#portfolio-equity-stroke)" strokeWidth={2.2} fill="url(#portfolio-equity-fill)" activeDot={{ r: 4, stroke: '#151d24', strokeWidth: 2 }} isAnimationActive={false} />
           </AreaChart>
         </ResponsiveContainer>
       </div>
