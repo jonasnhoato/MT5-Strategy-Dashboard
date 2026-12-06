@@ -1,7 +1,19 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { ErrorBoundary } from '@/components/error-boundary';
 import { StrategyBoardTile } from '@/components/strategy-board-tile';
+import {
+  computeAnalytics,
+  downloadTradesCsv,
+  downloadTradesJson,
+  filterTradesByPeriod,
+  loadBenchmarks,
+  saveBenchmarks,
+  type GroupByMode,
+  type PeriodFilter,
+  type RawTrade,
+  type StrategyBenchmark,
+} from '@/lib/analytics';
 import './strategy-board-theme.css';
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
@@ -22,8 +34,8 @@ import {
 } from 'recharts';
 import {
   Activity, AlertCircle, ArrowDownRight, ArrowUpRight, BarChart3, Check,
-  ChevronDown, CircleHelp, Clock3, Copy, ExternalLink,
-  Minus, Plus, RefreshCw, ShieldAlert, Trash2, TrendingUp, X,
+  ChevronDown, CircleHelp, Clock3, Copy, Download, ExternalLink,
+  Minus, Plus, RefreshCw, Settings, ShieldAlert, Trash2, TrendingUp, X,
 } from 'lucide-react';
 import {
   Route,
@@ -205,8 +217,59 @@ function EquityChart({ strategy }: { strategy: StrategyPerformance }) {
   </div>;
 }
 
+function PortfolioEquityChart({ points, netProfit }: { points: Array<{ closeTime: string; netProfit: number; cumulativeProfit: number }>; netProfit: number }) {
+  const stroke = netProfit >= 0 ? '#63d6a9' : '#f08a81';
+  const grid = 'rgba(175,192,205,.11)';
+  const ticks = '#8897a4';
+  if (!points.length) return null;
+  return (
+    <div className="mt-4 rounded-xl border border-border/70 bg-card/50 p-4">
+      <div className="mb-2 flex items-center justify-between text-[11px]">
+        <span className="font-semibold uppercase tracking-wider text-muted-foreground">Portfolio Equity Curve (Realized Net)</span>
+        <span className="mono text-muted-foreground">{points.length} closes</span>
+      </div>
+      <div className="h-[190px] w-full">
+        <ResponsiveContainer width="100%" height="100%" debounce={0}>
+          <AreaChart data={points} margin={{ top: 6, right: 8, left: 0, bottom: 0 }}>
+            <defs>
+              <linearGradient id="portfolio-equity-fill" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={stroke} stopOpacity={0.25} />
+                <stop offset="100%" stopColor={stroke} stopOpacity={0.01} />
+              </linearGradient>
+            </defs>
+            <CartesianGrid stroke={grid} strokeDasharray="3 5" vertical={false} />
+            <XAxis dataKey="closeTime" tickFormatter={dateLabel} tick={{ fill: ticks, fontSize: 10 }} axisLine={false} tickLine={false} minTickGap={34} />
+            <YAxis tickFormatter={compactMoney} tick={{ fill: ticks, fontSize: 10 }} axisLine={false} tickLine={false} width={64} />
+            <ReferenceLine y={0} stroke={grid} strokeDasharray="4 4" />
+            <Tooltip
+              cursor={{ stroke, strokeDasharray: '3 4', strokeOpacity: 0.5 }}
+              contentStyle={{ background: '#151d24', border: '1px solid #2b3943', borderRadius: 12, color: '#e3e9eb', fontSize: 12 }}
+              labelFormatter={(label) => new Date(String(label)).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' })}
+              formatter={(value, name) => [money(Number(value)), name === 'cumulativeProfit' ? 'Portfolio equity' : 'Trade net']}
+            />
+            <Area type="monotone" dataKey="cumulativeProfit" name="Portfolio equity" stroke={stroke} strokeWidth={2} fill="url(#portfolio-equity-fill)" activeDot={{ r: 4, fill: stroke, stroke: '#151d24', strokeWidth: 2 }} isAnimationActive={false} />
+          </AreaChart>
+        </ResponsiveContainer>
+      </div>
+    </div>
+  );
+}
+
+const PERIODS: PeriodFilter[] = ['7D', '30D', '90D', 'YTD', 'ALL'];
+
 function Home() {
   const [fontScale, setFontScale] = useState(readSavedFontScale);
+  const [period, setPeriod] = useState<PeriodFilter>('ALL');
+  const [groupBy, setGroupBy] = useState<GroupByMode>(() => {
+    try {
+      const v = window.localStorage.getItem('mt5-strategy-dashboard-groupby-v1');
+      return v === 'name' ? 'name' : 'magic';
+    } catch {
+      return 'magic';
+    }
+  });
+  const [benchmarks, setBenchmarks] = useState<Record<string, StrategyBenchmark>>(loadBenchmarks);
+  const [clearConfirmText, setClearConfirmText] = useState('');
   const [autoRefresh, setAutoRefresh] = useState(false);
   const [intervalMs, setIntervalMs] = useState(INTERVALS[0].ms);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -256,6 +319,18 @@ function Home() {
       staleTime: 5 * 60 * 1000,
       refetchOnWindowFocus: false,
       refetchInterval: !isPreviewDemo && autoRefresh ? intervalMs : false,
+    },
+  });
+  const rawQuery = useQuery<{ trades: RawTrade[] }>({
+    queryKey: ['mt5-raw-trades'],
+    enabled: !isPreviewDemo,
+    staleTime: 5 * 60 * 1000,
+    refetchOnWindowFocus: false,
+    refetchInterval: !isPreviewDemo && autoRefresh ? intervalMs : false,
+    queryFn: async () => {
+      const resp = await fetch('/api/trades/raw');
+      if (!resp.ok) throw new Error('Failed to load raw trades');
+      return resp.json();
     },
   });
   const clearTradesMutation = useClearTrades({
@@ -308,7 +383,46 @@ function Home() {
   const data = query.data;
   const pausedMagicNumbers = data?.pausedMagicNumbers ?? [];
   const loading = query.isLoading || query.isFetching;
-  const hasData = !!data && (data.totals.tradeCount > 0 || data.strategies.length > 0);
+  const rawTrades = useMemo<RawTrade[]>(() => {
+    if (!isPreviewDemo && rawQuery.data?.trades) return rawQuery.data.trades;
+    if (!data) return [];
+    // Fallback from dashboard equity points in demo mode
+    const synthetic: RawTrade[] = [];
+    let idx = 1;
+    for (const s of data.strategies) {
+      for (const pt of s.equity) {
+        synthetic.push({
+          id: idx++,
+          magicNumber: s.magicNumber,
+          symbol: s.symbols[0] ?? null,
+          closeTime: pt.closeTime,
+          grossProfit: pt.netProfit,
+          commission: 0,
+          swap: 0,
+          netProfit: pt.netProfit,
+          comment: null,
+        });
+      }
+    }
+    return synthetic;
+  }, [rawQuery.data, data]);
+  const filteredTrades = useMemo(() => filterTradesByPeriod(rawTrades, period), [rawTrades, period]);
+  const analytics = useMemo(() => computeAnalytics(filteredTrades, groupBy), [filteredTrades, groupBy]);
+  const hasData = analytics.totals.tradeCount > 0 || (!!data && data.strategies.length > 0);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('mt5-strategy-dashboard-groupby-v1', groupBy);
+    } catch {
+      // ignore
+    }
+  }, [groupBy]);
+  const handleSaveBenchmark = (key: string, next: StrategyBenchmark) => {
+    setBenchmarks((prev) => {
+      const updated = { ...prev, [key]: next };
+      saveBenchmarks(updated);
+      return updated;
+    });
+  };
   const webhookUrl = `${window.location.origin}/api/trades`;
   const updatedAt = isPreviewDemo ? 'Demo data · not synced' : timestamp(query.dataUpdatedAt);
   useEffect(() => {
@@ -331,8 +445,7 @@ function Home() {
     }
   }, [strategyOrder]);
   const orderedStrategies = useMemo(() => {
-    if (!data) return [];
-    const remaining = new Map(data.strategies.map((strategy) => [strategy.magicNumber, strategy]));
+    const remaining = new Map(analytics.units.map((strategy) => [strategy.magicNumber, strategy]));
     const saved = strategyOrder.flatMap((magicNumber) => {
       const strategy = remaining.get(magicNumber);
       if (!strategy) return [];
@@ -340,7 +453,7 @@ function Home() {
       return [strategy];
     });
     return [...saved, ...[...remaining.values()].sort((a, b) => b.netProfit - a.netProfit)];
-  }, [data, strategyOrder]);
+  }, [analytics.units, strategyOrder]);
   const reorderStrategy = (source: number, target: number) => {
     const order = orderedStrategies.map((strategy) => strategy.magicNumber);
     const sourceIndex = order.indexOf(source);
@@ -366,12 +479,12 @@ function Home() {
         <div className="sb-actions print-hidden">
           <div ref={menuRef} className="relative">
             <div className="flex gap-[7px]">
-              <button type="button" onClick={() => query.refetch()} disabled={loading || isPreviewDemo} className="sb-btn sb-btn-primary" data-testid="button-refresh">
+              <button type="button" onClick={() => { query.refetch(); rawQuery.refetch(); }} disabled={loading || isPreviewDemo} className="sb-btn sb-btn-primary" data-testid="button-refresh">
                 <RefreshCw size={14} className={query.isFetching ? 'animate-spin text-primary' : ''}/> Refresh
               </button>
               <button type="button" onClick={() => setMenuOpen((open) => !open)} className="sb-btn sb-icon-btn" aria-label="Dashboard settings" aria-expanded={menuOpen} data-testid="button-dashboard-settings">
                 {autoRefresh ? <span className="h-1.5 w-1.5 rounded-full bg-emerald-400"/> : null}
-                <ChevronDown size={14}/>
+                <Settings size={14}/>
               </button>
             </div>
             {menuOpen && <div className="sb-menu rounded-xl">
@@ -387,17 +500,27 @@ function Home() {
                   {option.label}{intervalMs === option.ms && <Check size={13} className="text-primary"/>}
                 </button>)}
               </div>
+              <div className="mt-2 border-t border-border pt-2 space-y-1">
+                <div className="px-1 pb-1 text-[10px] uppercase tracking-wider text-muted-foreground">Backup &amp; Data</div>
+                <button type="button" disabled={!filteredTrades.length} onClick={() => { downloadTradesCsv(filteredTrades, period); setMenuOpen(false); }} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-muted disabled:opacity-40">
+                  <Download size={13}/> Export CSV ({period})
+                </button>
+                <button type="button" disabled={!filteredTrades.length} onClick={() => { downloadTradesJson(filteredTrades, period); setMenuOpen(false); }} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-muted disabled:opacity-40">
+                  <Download size={13}/> Export JSON ({period})
+                </button>
+                <button type="button" disabled={isPreviewDemo || pauseMagicNumberMutation.isPending} onClick={() => {
+                  if (isPreviewDemo) return;
+                  setClearTradeError(null);
+                  setClearConfirmText('');
+                  setMenuOpen(false);
+                  setClearDialogOpen(true);
+                }} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-rose-400 hover:bg-rose-500/10 disabled:opacity-40" data-testid="button-clear-all-trades">
+                  <Trash2 size={13}/> Clear all trades…
+                </button>
+              </div>
               <div className="mt-2 border-t border-border pt-2 text-[10px] leading-relaxed text-muted-foreground">{isPreviewDemo ? 'Refresh and trade controls are disabled in this local sample preview.' : 'Automatic checks run no more often than every 5 minutes.'}</div>
             </div>}
           </div>
-          <button type="button" disabled={isPreviewDemo || pauseMagicNumberMutation.isPending} title={isPreviewDemo ? 'Disabled in the local sample preview' : undefined} onClick={() => {
-            if (isPreviewDemo) return;
-            setClearTradeError(null);
-            setMenuOpen(false);
-            setClearDialogOpen(true);
-          }} className="sb-btn sb-btn-danger" aria-label="Clear all trades" data-testid="button-clear-all-trades">
-            <Trash2 size={14}/><span>Clear trades</span>
-          </button>
           <div className="sb-font-controls" role="group" aria-label="Site font size">
             <button type="button" className="sb-btn sb-icon-btn" aria-label="Decrease site font size" title="Decrease font size" disabled={fontScale <= MIN_FONT_SCALE} onClick={() => setFontScale((value) => Math.max(MIN_FONT_SCALE, Number((value - FONT_SCALE_STEP).toFixed(1))))} data-testid="button-decrease-font"><Minus size={15}/></button>
             <span className="sb-font-scale mono" role="status" aria-live="polite" data-testid="font-size-value">{Math.round(fontScale * 100)}%</span>
@@ -426,21 +549,28 @@ function Home() {
           <AlertDialogHeader>
             <AlertDialogTitle>Clear all trade history?</AlertDialogTitle>
             <AlertDialogDescription>
-              This permanently deletes trades from every MT5 account and removes all strategy metrics and equity history. Other database tables are not affected. This cannot be undone.
+              This permanently deletes trades from every MT5 account and removes all strategy metrics and equity history. Type <b className="mono text-foreground">CLEAR</b> below to confirm.
             </AlertDialogDescription>
           </AlertDialogHeader>
+          <input
+            type="text"
+            value={clearConfirmText}
+            onChange={(e) => setClearConfirmText(e.target.value)}
+            placeholder="Type CLEAR to confirm"
+            className="mt-2 w-full rounded-md border border-border bg-background px-3 py-2 text-xs text-foreground"
+          />
           {clearTradeError && <p role="alert" className="text-sm text-destructive" data-testid="status-clear-trades-error">{clearTradeError}</p>}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={clearTradesMutation.isPending} data-testid="button-cancel-clear-trades">Keep trades</AlertDialogCancel>
             <AlertDialogAction
-              disabled={isPreviewDemo || clearTradesMutation.isPending}
+              disabled={isPreviewDemo || clearTradesMutation.isPending || clearConfirmText.trim().toUpperCase() !== 'CLEAR'}
               onClick={(event) => {
                 event.preventDefault();
-                if (isPreviewDemo) return;
+                if (isPreviewDemo || clearConfirmText.trim().toUpperCase() !== 'CLEAR') return;
                 setClearTradeError(null);
                 clearTradesMutation.mutate(undefined);
               }}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90 disabled:opacity-40"
               data-testid="button-confirm-clear-trades"
             >
               {clearTradesMutation.isPending ? 'Clearing…' : 'Clear all trade history'}
@@ -505,32 +635,85 @@ function Home() {
       </div>}
 
       <section aria-label="Account-wide performance summary" className="sb-overview fade-up-delay">
-        <div className="sb-section-heading">
+        <div className="sb-section-heading flex-wrap gap-2">
           <div className="sb-section-title"><i>01</i><h3>ACCOUNT PERFORMANCE</h3></div>
-          <span className="sb-section-note">All strategies · all closed trades</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-lg border border-border/80 bg-card/60 p-0.5" role="group" aria-label="Period filter">
+              {PERIODS.map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setPeriod(p)}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${period === p ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+                >
+                  {p}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
         <div className="sb-account-grid">
           {[
-            { label: 'Net profit', value: hasData ? money(data.totals.netProfit) : '—', detail: 'profit + commission + swap', icon: data && data.totals.netProfit < 0 ? <ArrowDownRight size={14}/> : <ArrowUpRight size={14}/>, tone: hasData ? data!.totals.netProfit >= 0 ? 'positive' as const : 'negative' as const : 'neutral' as const },
-            { label: 'Avg net / trade', value: hasData ? money(data.totals.tradeCount > 0 ? data.totals.netProfit / data.totals.tradeCount : 0) : '—', detail: 'net profit ÷ closed trades', icon: <TrendingUp size={14}/>, tone: hasData ? data!.totals.netProfit >= 0 ? 'positive' as const : 'negative' as const : 'neutral' as const },
-            { label: 'Profit factor', value: hasData ? pfLabel(data.totals.profitFactor, { losses: data!.totals.losses, netProfit: data!.totals.netProfit }) : '—', detail: 'gross wins ÷ gross losses', icon: <TrendingUp size={14}/> },
-            { label: 'Win rate', value: hasData ? percent(data.totals.winRate) : '—', detail: hasData ? `${data.totals.wins} wins · ${data.totals.losses} losses` : 'Closed trades', icon: <BarChart3 size={14}/> },
-            { label: 'Max drawdown', value: hasData ? money(data.totals.maxDrawdown) : '—', detail: 'Peak-to-trough', icon: <ArrowDownRight size={14}/>, tone: 'negative' as const },
-            { label: 'Strategies', value: hasData ? String(data.totals.magicNumberCount) : '—', detail: 'Unique magic numbers', icon: <Activity size={14}/> },
-            { label: 'Closed trades', value: hasData ? data.totals.tradeCount.toLocaleString() : '—', detail: hasData ? `${data.totals.wins} wins · ${data.totals.losses} losses` : 'No trades received', icon: <Clock3 size={14}/> },
+            { label: 'Net profit', value: hasData ? money(analytics.totals.netProfit) : '—', detail: 'profit + commission + swap', icon: analytics.totals.netProfit < 0 ? <ArrowDownRight size={14}/> : <ArrowUpRight size={14}/>, tone: hasData ? analytics.totals.netProfit >= 0 ? 'positive' as const : 'negative' as const : 'neutral' as const },
+            { label: 'Avg net / trade', value: hasData ? money(analytics.totals.tradeCount > 0 ? analytics.totals.netProfit / analytics.totals.tradeCount : 0) : '—', detail: 'net profit ÷ closed trades', icon: <TrendingUp size={14}/>, tone: hasData ? analytics.totals.netProfit >= 0 ? 'positive' as const : 'negative' as const : 'neutral' as const },
+            { label: 'Profit factor', value: hasData ? pfLabel(analytics.totals.profitFactor, { losses: analytics.totals.losses, netProfit: analytics.totals.netProfit }) : '—', detail: 'gross wins ÷ gross losses', icon: <TrendingUp size={14}/> },
+            { label: 'Win rate', value: hasData ? percent(analytics.totals.winRate) : '—', detail: hasData ? `${analytics.totals.wins} wins · ${analytics.totals.losses} losses` : 'Closed trades', icon: <BarChart3 size={14}/> },
+            { label: 'Max drawdown', value: hasData ? money(analytics.totals.maxDrawdown) : '—', detail: 'Peak-to-trough', icon: <ArrowDownRight size={14}/>, tone: 'negative' as const },
+            { label: 'Strategies', value: hasData ? String(analytics.totals.unitCount) : '—', detail: groupBy === 'name' ? 'By strategy name' : 'Unique magic numbers', icon: <Activity size={14}/> },
+            { label: 'Closed trades', value: hasData ? analytics.totals.tradeCount.toLocaleString() : '—', detail: hasData ? `${analytics.totals.wins} wins · ${analytics.totals.losses} losses` : 'No trades received', icon: <Clock3 size={14}/> },
           ].map((item) => <MetricTile key={item.label} {...item}/>)}
         </div>
-        {hasData && <div className="sb-method">
-          <span className="inline-flex items-center gap-1.5"><CircleHelp size={12} className="text-primary"/> Net profit is realized profit + commission + swap.</span>
-          <span>Per-trade P&amp;L Sharpe: mean ÷ standard deviation; not annualized.</span>
-          <span>Account Sharpe <b className="mono text-foreground">{metric(data.totals.sharpeRatio)}</b></span>
-          <span>Payout ratio <b className="mono text-foreground">{data.totals.payoutRatio == null ? '—' : `${metric(data.totals.payoutRatio)}×`}</b></span>
+        {hasData && <div className="sb-method flex-wrap">
+          <span>Gross <b className="mono text-foreground">{money(analytics.totals.grossProfit)}</b></span>
+          <span>Comm <b className="mono text-rose-300">{money(analytics.totals.commission)}</b></span>
+          <span>Swap <b className="mono text-foreground">{money(analytics.totals.swap)}</b></span>
+          <span>Account Sharpe <b className="mono text-foreground">{metric(analytics.totals.sharpeRatio)}</b></span>
+          <span>Payout <b className="mono text-foreground">{analytics.totals.payoutRatio == null ? '—' : `${metric(analytics.totals.payoutRatio)}×`}</b></span>
         </div>}
+        {hasData && <PortfolioEquityChart points={analytics.totals.equity} netProfit={analytics.totals.netProfit} />}
+        {hasData && analytics.bySymbol.length > 0 && (
+          <details className="mt-4 rounded-xl border border-border/70 bg-card/40 p-4" open>
+            <summary className="flex cursor-pointer items-center justify-between text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              <span>Performance by Symbol ({analytics.bySymbol.length})</span>
+              <ChevronDown size={14} />
+            </summary>
+            <div className="mt-3 overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-border/60 text-[10px] uppercase tracking-wider text-muted-foreground">
+                    <th className="pb-2 pr-3">Symbol</th>
+                    <th className="pb-2 pr-3 text-right">Trades</th>
+                    <th className="pb-2 pr-3 text-right">Gross</th>
+                    <th className="pb-2 pr-3 text-right">Comm + Swap</th>
+                    <th className="pb-2 text-right">Net Profit</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/40 mono">
+                  {analytics.bySymbol.map((row) => (
+                    <tr key={row.symbol} className="hover:bg-muted/20">
+                      <td className="py-1.5 pr-3 font-semibold text-foreground">{row.symbol}</td>
+                      <td className="py-1.5 pr-3 text-right text-muted-foreground">{row.tradeCount}</td>
+                      <td className="py-1.5 pr-3 text-right text-muted-foreground">{money(row.grossProfit)}</td>
+                      <td className="py-1.5 pr-3 text-right text-rose-300/90">{money(row.totalCosts)}</td>
+                      <td className={`py-1.5 text-right font-semibold ${row.netProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>{money(row.netProfit)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        )}
       </section>
 
-      <div className="sb-board-heading">
-        <div><h2>Strategy units</h2><p>One operating record per magic number · drag or use arrows to reorder · order saved in this browser.</p></div>
-        {hasData && <span className="sb-order-chip mono">{orderedStrategies.length} UNITS / DRAG TO MOVE</span>}
+      <div className="sb-board-heading flex-wrap gap-2">
+        <div><h2>Strategy units</h2><p>Drag or use arrows to reorder · click the pencil icon to set Backtest Max DD &amp; Tripwire.</p></div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-lg border border-border/80 bg-card/60 p-0.5 text-[11px]" role="group" aria-label="Group strategies by">
+            <button type="button" onClick={() => setGroupBy('magic')} className={`rounded-md px-2.5 py-1 font-semibold transition ${groupBy === 'magic' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'}`}>Magic</button>
+            <button type="button" onClick={() => setGroupBy('name')} className={`rounded-md px-2.5 py-1 font-semibold transition ${groupBy === 'name' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'}`}>Strategy Name</button>
+          </div>
+          {hasData && <span className="sb-order-chip mono">{orderedStrategies.length} UNITS</span>}
+        </div>
       </div>
       {loading && !data ? <div className="space-y-3" aria-label="Loading dashboard">
         {[0, 1].map((item) => <div key={item} className="panel animate-pulse rounded-2xl p-5">
@@ -541,10 +724,12 @@ function Home() {
       </div> : null}
       {hasData && orderedStrategies.length > 0 && <div className="sb-units">
         {orderedStrategies.map((strategy, index) => <StrategyBoardTile
-          key={strategy.magicNumber}
+          key={strategy.unitKey}
           strategy={strategy}
           index={index}
           count={orderedStrategies.length}
+          benchmark={benchmarks[strategy.displayName ?? String(strategy.magicNumber)]}
+          onSaveBenchmark={(next) => handleSaveBenchmark(strategy.displayName ?? String(strategy.magicNumber), next)}
           chart={<EquityChart strategy={strategy}/>}
           onMove={(direction) => {
             const target = orderedStrategies[index + direction];
