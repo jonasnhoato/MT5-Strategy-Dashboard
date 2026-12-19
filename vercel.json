@@ -2,7 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "version": 2,
   "installCommand": "pnpm install --frozen-lockfile",
-  "buildCommand": "PORT=3000 BASE_PATH=/ pnpm --filter @workspace/mt5-strategy-dashboard run build && pnpm --filter @workspace/api-server run build && mkdir -p .vercel_empty_output",
+  "buildCommand": "PORT=3000 BASE_PATH=/ pnpm --filter @workspace/mt5-strategy-dashboard run build && pnpm --filter @workspace/api-server run build && mkdir -p .vercel_empty_output && touch .vercel_empty_output/.keep",
   "outputDirectory": ".vercel_empty_output",
   "functions": {
     "api/index.mjs": {
