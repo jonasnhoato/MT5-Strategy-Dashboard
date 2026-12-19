@@ -1,12 +1,12 @@
+@@ -0,0 +1,17 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "version": 2,
   "installCommand": "pnpm install --frozen-lockfile",
-  "buildCommand": "PORT=3000 BASE_PATH=/ pnpm --filter @workspace/mt5-strategy-dashboard run build && pnpm --filter @workspace/api-server run build && mkdir -p .vercel_empty_output",
-  "outputDirectory": ".vercel_empty_output",
+  "buildCommand": "PORT=3000 BASE_PATH=/ pnpm --filter @workspace/mt5-strategy-dashboard run build && pnpm --filter @workspace/api-server run build",
   "functions": {
     "api/index.mjs": {
-      "includeFiles": "{artifacts/mt5-strategy-dashboard/dist/public/**,artifacts/api-server/dist/**}"
+      "includeFiles": "artifacts/mt5-strategy-dashboard/dist/public/**"
     }
   },
   "rewrites": [
